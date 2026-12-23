@@ -312,6 +312,11 @@ function eos(stream, options, callback?) {
       disposable[SymbolDispose]();
       originalCallback.$apply(stream, args);
     });
+    const removeStreamListeners = cleanup;
+    cleanup = () => {
+      disposable[SymbolDispose]();
+      removeStreamListeners();
+    };
   }
 
   return cleanup;
