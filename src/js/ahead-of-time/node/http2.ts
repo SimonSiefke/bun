@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/node/http2.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 1dee7e704af445c20388af209e9764b3defb6f8e62221b77627cb0eeb1238332.
+// Written against that file with the SHA-256 695245b49789b007f3823bb9a6da4e99de711989a4b4d7d18b7e8853c16b2b80.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Hardcoded module "node:http2"
@@ -3329,13 +3329,16 @@ function doSendFileFD(
   // response operation. If statCheck explicitly returns false, the
   // response is canceled. The user code may also send a separate type
   // of response so check again for the HEADERS_SENT flag
-  if (
-    (typeof options.statCheck === "function" && options.statCheck.$call(this, stat, headers, options) === false) ||
-    this.headersSent
-  ) {
-    if (this[kOwnsFd] === true) tryClose(fd);
-    return;
+  let shouldSend = false;
+  try {
+    shouldSend =
+      (typeof options.statCheck !== "function" || options.statCheck.$call(this, stat, headers, options) !== false) &&
+      !this.headersSent;
+  } finally {
+    // Also close the file if statCheck() throws.
+    if (!shouldSend && this[kOwnsFd] === true) tryClose(fd);
   }
+  if (!shouldSend) return;
 
   if (stat.isFile()) {
     statOptions.length =

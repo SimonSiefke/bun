@@ -11451,3 +11451,55 @@ describe("pskCallback", () => {
     });
   });
 });
+
+it("http2 respondWithFile closes the file when statCheck throws", async () => {
+  using dir = tempDir("http2-stat-check", {
+    "file.txt": "hello",
+    "index.js": `
+      const fs = require("node:fs");
+      const http2 = require("node:http2");
+      let opened;
+      const { open } = fs;
+      fs.open = (path, flags, callback) =>
+        open(path, flags, (error, fd) => {
+          opened = fd;
+          callback(error, fd);
+        });
+      const server = http2.createServer();
+      server.on("stream", stream => {
+        stream.on("error", () => {});
+        stream.respondWithFile(__dirname + "/file.txt", undefined, {
+          statCheck() {
+            throw new Error("statCheck failed");
+          },
+        });
+      });
+      process.on("uncaughtException", error => {
+        console.log(error.message);
+        setImmediate(() => {
+          try {
+            fs.fstatSync(opened);
+            console.log("open");
+          } catch (error) {
+            console.log(error.code);
+          }
+          process.exit();
+        });
+      });
+      server.listen(0, () => {
+        const client = http2.connect("http://localhost:" + server.address().port);
+        client.on("error", () => {});
+        client.request().on("error", () => {});
+      });
+    `,
+  });
+  await using proc = Bun.spawn({
+    cmd: [bunExe(), "index.js"],
+    cwd: String(dir),
+    env: bunEnv,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+  expect({ stdout, stderr, exitCode }).toEqual({ stdout: "statCheck failed\nEBADF\n", stderr: "", exitCode: 0 });
+});
