@@ -176,7 +176,8 @@ function pipelineImpl(streams, callback, opts?) {
   const signal = ac.signal;
   const outerSignal = opts?.signal;
 
-  // Need to cleanup event listeners if last stream is readable
+  // Need to cleanup event listeners if last stream is readable or not ended,
+  // because it can still be used after the pipeline.
   // https://github.com/nodejs/node/issues/35452
   const lastStreamCleanup: (() => void)[] = [];
 
@@ -223,7 +224,7 @@ function pipelineImpl(streams, callback, opts?) {
     ac.abort();
 
     if (final) {
-      if (!error) {
+      if (!error || opts?.end === false) {
         lastStreamCleanup.forEach(fn => fn());
       }
       process.nextTick(callback, error, value);
@@ -260,7 +261,7 @@ function pipelineImpl(streams, callback, opts?) {
         }
       }
       stream.on("error", onError);
-      if (isReadable(stream) && isLastStream) {
+      if ((isReadable(stream) || !end) && isLastStream) {
         lastStreamCleanup.push(() => {
           stream.removeListener("error", onError);
         });
@@ -347,7 +348,7 @@ function pipelineImpl(streams, callback, opts?) {
       if (isReadableNodeStream(ret)) {
         finishCount += 2;
         const cleanup = pipe(ret, stream, finish, finishOnlyHandleError, { end });
-        if (isReadable(stream) && isLastStream) {
+        if ((isReadable(stream) || !end) && isLastStream) {
           lastStreamCleanup.push(cleanup);
         }
       } else if (isTransformStream(ret) || isReadableStream(ret)) {
@@ -397,12 +398,13 @@ function pipelineImpl(streams, callback, opts?) {
 
 function pipe(src, dst, finish, finishOnlyHandleError, { end }) {
   let ended = false;
-  dst.on("close", () => {
+  function onClose() {
     if (!ended) {
       // Finish if the destination closes before the source has completed.
       finishOnlyHandleError($ERR_STREAM_PREMATURE_CLOSE());
     }
-  });
+  }
+  dst.on("close", onClose);
 
   src.pipe(dst, { end: false }); // If end is true we already will have a listener to end dst.
 
@@ -442,7 +444,15 @@ function pipe(src, dst, finish, finishOnlyHandleError, { end }) {
       finish(err);
     }
   });
-  return eos(dst, { readable: false, writable: true }, finish);
+  const cleanup = eos(dst, { readable: false, writable: true }, finish);
+  return () => {
+    cleanup();
+    dst.removeListener("close", onClose);
+    if (!end) {
+      // The source is still piped to the destination if it was destroyed.
+      src.unpipe(dst);
+    }
+  };
 }
 
 export default { pipelineImpl, pipeline };

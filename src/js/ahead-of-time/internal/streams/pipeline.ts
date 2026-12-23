@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/internal/streams/pipeline.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 666cd503a1ca0d3ec0e2acfd00c8861aa4d026d815da69e6a265da31e79b1b49.
+// Written against that file with the SHA-256 122bde6aaa5273089e8ab8e27663fbf93dd2dbbe5326ce99ffcff3ba437de626.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Ported from https://github.com/mafintosh/pump with
@@ -270,7 +270,8 @@ function pipelineImpl(streams, callback: PipelineCallback, opts?: PipelineOption
     return (signal = signalOfController!.$call(ac));
   }
 
-  // Need to cleanup event listeners if last stream is readable
+  // Need to cleanup event listeners if last stream is readable or not ended,
+  // because it can still be used after the pipeline.
   // https://github.com/nodejs/node/issues/35452
   const lastStreamCleanup: (() => void)[] = [];
 
@@ -319,7 +320,7 @@ function pipelineImpl(streams, callback: PipelineCallback, opts?: PipelineOption
     ac?.abort();
 
     if (final) {
-      if (!error) {
+      if (!error || opts?.end === false) {
         lastStreamCleanup.forEach(fn => fn());
       }
       process.nextTick(callback, error, value);
@@ -356,7 +357,7 @@ function pipelineImpl(streams, callback: PipelineCallback, opts?: PipelineOption
         }
       }
       stream.on("error", onError);
-      if (isReadable(stream) && isLastStream) {
+      if ((isReadable(stream) || !end) && isLastStream) {
         lastStreamCleanup.push(() => {
           stream.removeListener("error", onError);
         });
@@ -447,7 +448,7 @@ function pipelineImpl(streams, callback: PipelineCallback, opts?: PipelineOption
       if (isReadableNodeStream(ret)) {
         finishCount += 2;
         const cleanup = pipe(ret, stream, finish, finishOnlyHandleError, { end });
-        if (isReadable(stream) && isLastStream) {
+        if ((isReadable(stream) || !end) && isLastStream) {
           lastStreamCleanup.push(cleanup);
         }
       } else if (isTransformStream(ret) || isReadableStream(ret)) {
@@ -506,12 +507,13 @@ function pipe(
   { end }: { end: boolean },
 ) {
   let ended = false;
-  dst.on("close", () => {
+  function onClose() {
     if (!ended) {
       // Finish if the destination closes before the source has completed.
       finishOnlyHandleError($ERR_STREAM_PREMATURE_CLOSE());
     }
-  });
+  }
+  dst.on("close", onClose);
 
   src.pipe(dst, { end: false }); // If end is true we already will have a listener to end dst.
 
@@ -561,11 +563,19 @@ function pipe(
       }
     },
   );
-  return eos(
+  const cleanup = eos(
     dst,
     IS_COMPILED_AHEAD_OF_TIME && !CAN_REPLACE_BUILT_INS ? writableSide! : { readable: false, writable: true },
     finish,
   );
+  return () => {
+    cleanup();
+    dst.removeListener("close", onClose);
+    if (!end) {
+      // The source is still piped to the destination if it was destroyed.
+      src.unpipe(dst);
+    }
+  };
 }
 
 export default { pipelineImpl, pipeline };

@@ -5,7 +5,7 @@ import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Duplex, duplexPair, finished, PassThrough, Readable, Stream, Transform, Writable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { finished as finishedP } from "node:stream/promises";
+import { finished as finishedP, pipeline as pipelineP } from "node:stream/promises";
 import { join } from "path";
 
 describe("Readable", () => {
@@ -2281,4 +2281,44 @@ it("Readable.fromWeb's native source accepts pull(view) without the flags array"
   } finally {
     delete Object.prototype.setFlowing;
   }
+});
+
+describe("pipeline into a long-lived destination", () => {
+  const eventsOf = stream => stream.eventNames().map(name => [name, stream.listenerCount(name)]);
+  const newSink = () => new Writable({ write: (chunk, encoding, callback) => callback() });
+
+  it.each([
+    ["a readable", () => [Readable.from(["a"])]],
+    ["a transform", () => [Readable.from(["a"]), new PassThrough()]],
+    [
+      "a generator",
+      () => [
+        ["a"],
+        async function* (source) {
+          yield* source;
+        },
+      ],
+    ],
+  ])("removes its listeners after %s with { end: false }", async (_, createSources) => {
+    const sink = newSink();
+    const before = eventsOf(sink);
+    for (let i = 0; i < 3; i++) await pipelineP([...createSources(), sink], { end: false });
+    expect(eventsOf(sink)).toEqual(before);
+    expect(sink.destroyed).toBe(false);
+  });
+
+  it("removes its listeners after a source error with { end: false }", async () => {
+    const sink = newSink();
+    const before = eventsOf(sink);
+    for (let i = 0; i < 3; i++) {
+      const source = new Readable({
+        read() {
+          this.destroy(new Error("source failed"));
+        },
+      });
+      await expect(pipelineP([source, sink], { end: false })).rejects.toThrow("source failed");
+    }
+    expect(eventsOf(sink)).toEqual(before);
+    expect(sink.destroyed).toBe(false);
+  });
 });
