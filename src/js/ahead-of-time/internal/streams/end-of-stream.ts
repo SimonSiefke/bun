@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/internal/streams/end-of-stream.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 20b231d3ac06f49b0bc42d984313e9160654655c50e9808bf8a5f60a08ae1e82.
+// Written against that file with the SHA-256 9ece0c17fa516f3cbab0679dc275aeae55b20f363fb841ddc222035ca6691c38.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Ported from https://github.com/mafintosh/end-of-stream with
@@ -465,36 +465,70 @@ function eosWeb(stream: ReadableStream | WritableStream, options: EosOptions, ca
     callback = once(callback);
   }
 
-  let isAborted = false;
-  let abort = nop;
-  const signal = options.signal;
-  if (signal) {
-    abort = () => {
-      isAborted = true;
-      callback.$call(stream, $makeAbortError(undefined, { cause: signal.reason }));
-    };
-    if (signal.aborted) {
-      process.nextTick(abort);
-    } else {
-      addAbortListener ??= require("internal/abort_listener").addAbortListener;
-      const disposable = addAbortListener(signal, abort);
-      const originalCallback = callback;
-      callback = once((...args) => {
-        disposable[SymbolDispose]();
-        originalCallback.$apply(stream, args);
-      });
-    }
-  }
-  const resolverFn = (...args: [error?: Error | null]) => {
-    if (!isAborted) {
-      process.nextTick(() => callback.$apply(stream, args));
-    }
-  };
   // Bun's web streams carry the closed promise natively rather than on Node's symbol, which a
   // userland or polyfilled stream may still define.
   const closedPromise = stream[kIsClosedPromise]?.promise ?? $webStreamClosedPromise(stream);
-  PromisePrototypeThen.$call(closedPromise, resolverFn, resolverFn);
-  return nop;
+  const onclosed: ClosedListener = (...args) => {
+    process.nextTick(() => callback.$apply(stream, args));
+  };
+
+  let disposable: Disposable | undefined;
+  const cleanup = () => {
+    callback = nop;
+    disposable?.[SymbolDispose]();
+    closedListeners?.get(closedPromise)?.delete(onclosed);
+  };
+
+  const signal = options.signal;
+  if (signal) {
+    const abort = () => {
+      // Keep it because cleanup removes it.
+      const endCallback = callback;
+      cleanup();
+      endCallback.$call(stream, $makeAbortError(undefined, { cause: signal.reason }));
+    };
+    if (signal.aborted) {
+      process.nextTick(abort);
+      return cleanup;
+    }
+    addAbortListener ??= require("internal/abort_listener").addAbortListener;
+    disposable = addAbortListener(signal, abort);
+    const originalCallback = callback;
+    callback = once((...args) => {
+      disposable![SymbolDispose]();
+      originalCallback.$apply(stream, args);
+    });
+  }
+
+  addClosedListener(closedPromise, onclosed);
+  return cleanup;
+}
+
+// Reactions can't be removed from a promise. So only one is added to the closed promise of a web
+// stream, and it calls the listeners that have not been removed in the meantime.
+type ClosedListener = (...args: [error?: Error | null]) => void;
+let closedListeners: WeakMap<Promise<void>, Set<ClosedListener>> | undefined;
+
+function addClosedListener(closedPromise: Promise<void>, listener: ClosedListener) {
+  closedListeners ??= new WeakMap();
+  let listeners = closedListeners.get(closedPromise);
+  if (listeners === undefined) {
+    const added = (listeners = new Set<ClosedListener>());
+    closedListeners.set(closedPromise, added);
+    const notify: ClosedListener = (...args) => {
+      closedListeners!.delete(closedPromise);
+      for (const listener of added) listener(...args);
+    };
+    // A listener that has an async context is bound to it. Don't run the others in the context of the first one.
+    const frame = $getInternalField($asyncContext, 0);
+    $putInternalField($asyncContext, 0, undefined);
+    try {
+      PromisePrototypeThen.$call(closedPromise, notify, notify);
+    } finally {
+      $putInternalField($asyncContext, 0, frame);
+    }
+  }
+  listeners.add(listener);
 }
 
 function finished(stream: $Node.AnyStream | ReadableStream | WritableStream, opts?: EosOptions | null) {
