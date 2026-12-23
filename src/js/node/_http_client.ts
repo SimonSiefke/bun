@@ -33,7 +33,13 @@ const {
   kError,
   kPerRequestCheckServerIdentity,
 } = require("internal/http");
-const { validateInteger, validateBoolean, validateString, validateOneOf } = require("internal/validators");
+const {
+  validateAbortSignal,
+  validateInteger,
+  validateBoolean,
+  validateString,
+  validateOneOf,
+} = require("internal/validators");
 const { getTimerDuration } = require("internal/timers");
 const { addAbortSignal } = require("internal/streams/add-abort-signal");
 const finished = require("internal/streams/end-of-stream");
@@ -278,7 +284,7 @@ function ClientRequest(input?, options?, cb?): void {
 
   const signal = options.signal;
   if (signal) {
-    addAbortSignal(signal, this);
+    validateAbortSignal(signal, "signal");
     delete optsWithoutSignal.signal;
   }
   let method = options.method;
@@ -431,6 +437,12 @@ function ClientRequest(input?, options?, cb?): void {
 
   this[kUniqueHeaders] = parseUniqueHeadersOption(options.uniqueHeaders);
 
+  // Destroy the request before connecting if the signal is already aborted.
+  const alreadyAborted = signal?.aborted;
+  if (alreadyAborted) {
+    addAbortSignal(signal, this);
+  }
+
   // initiate connection
   if (thisAgent) {
     thisAgent.addRequest(this, optsWithoutSignal);
@@ -464,6 +476,11 @@ function ClientRequest(input?, options?, cb?): void {
       $debug("CLIENT use net.createConnection", opts);
       this.onSocket(require("node:net").createConnection(opts));
     }
+  }
+  // Do this last. If the constructor throws, nobody can destroy the request, and
+  // the listener would stay on the signal.
+  if (signal && !alreadyAborted) {
+    addAbortSignal(signal, this);
   }
   if (onClientRequestCreatedChannel.hasSubscribers) {
     onClientRequestCreatedChannel.publish({

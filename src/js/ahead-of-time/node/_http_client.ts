@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/node/_http_client.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 e8e5781f2703c8509bbb7d1d4964fa1c6624fc9915e678dd0ad837b861885ff9.
+// Written against that file with the SHA-256 d8d25b11a5da2db10e80725aed701029b39216417cb5993571d266d3abec6f68.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Hardcoded module "node:_http_client"
@@ -38,7 +38,13 @@ const kNeedDrain: typeof http.kNeedDrain = http.kNeedDrain;
 const kProxyConfig: typeof http.kProxyConfig = http.kProxyConfig;
 const kPerRequestCheckServerIdentity: typeof http.kPerRequestCheckServerIdentity = http.kPerRequestCheckServerIdentity;
 const kError: typeof http.kError = http.kError;
-const { validateInteger, validateBoolean, validateString, validateOneOf } = require("internal/validators");
+const {
+  validateAbortSignal,
+  validateInteger,
+  validateBoolean,
+  validateString,
+  validateOneOf,
+} = require("internal/validators");
 const { getTimerDuration } = require("internal/timers");
 const { addAbortSignal } = require("internal/streams/add-abort-signal");
 const finished = require("internal/streams/end-of-stream");
@@ -396,7 +402,7 @@ function ClientRequest(
 
   const signal = options.signal;
   if (signal) {
-    addAbortSignal(signal, this);
+    validateAbortSignal(signal, "signal");
     delete optsWithoutSignal.signal;
   }
   let method = options.method;
@@ -549,6 +555,12 @@ function ClientRequest(
 
   this[kUniqueHeaders] = parseUniqueHeadersOption(options.uniqueHeaders);
 
+  // Destroy the request before connecting if the signal is already aborted.
+  const alreadyAborted = signal?.aborted;
+  if (alreadyAborted) {
+    addAbortSignal(signal, this);
+  }
+
   // initiate connection
   if (thisAgent) {
     thisAgent.addRequest(this, optsWithoutSignal);
@@ -582,6 +594,11 @@ function ClientRequest(
       $debug("CLIENT use net.createConnection", opts);
       this.onSocket(require("node:net").createConnection(opts) as $Node.HttpClientSocket);
     }
+  }
+  // Do this last. If the constructor throws, nobody can destroy the request, and
+  // the listener would stay on the signal.
+  if (signal && !alreadyAborted) {
+    addAbortSignal(signal, this);
   }
   if (onClientRequestCreatedChannel.hasSubscribers) {
     onClientRequestCreatedChannel.publish({

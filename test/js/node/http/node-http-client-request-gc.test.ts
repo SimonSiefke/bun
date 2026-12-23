@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { bunEnv, bunExe } from "harness";
+import { getEventListeners } from "node:events";
+import http from "node:http";
 import path from "node:path";
 
 // once() must drop its callback after firing so a held wrapper cannot pin
@@ -19,4 +21,19 @@ test("http.ClientRequest is collectable while the agent's once() connect wrapper
     stderr: "",
     exitCode: 0,
   });
+});
+
+test("http.request() that throws because of an invalid option doesn't add a listener to its signal", () => {
+  const { signal } = new AbortController();
+  const invalid = [
+    { method: "in valid" },
+    { headers: { "in valid": "a" } },
+    { headers: { a: "in\nvalid" } },
+    { path: "/in valid" },
+    { insecureHTTPParser: 1 },
+  ];
+  for (const options of invalid) {
+    expect(() => http.request({ port: 1, signal, ...options } as http.RequestOptions)).toThrow();
+  }
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
 });
