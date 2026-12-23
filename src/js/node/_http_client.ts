@@ -32,6 +32,7 @@ const {
   checkShouldUseProxy,
   kError,
   kPerRequestCheckServerIdentity,
+  kCancelPendingRequest,
 } = require("internal/http");
 const { validateInteger, validateBoolean, validateString, validateOneOf } = require("internal/validators");
 const { getTimerDuration } = require("internal/timers");
@@ -559,7 +560,12 @@ ClientRequest.prototype.destroy = function destroy(err) {
   }
 
   this[kError] = err;
-  this.socket?.destroy(err);
+  if (this.socket) {
+    this.socket.destroy(err);
+  } else {
+    // Don't wait for a socket only to report that the request is closed.
+    this[kCancelPendingRequest]?.(this);
+  }
 
   return this;
 };

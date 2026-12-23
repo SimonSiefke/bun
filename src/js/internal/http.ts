@@ -287,6 +287,7 @@ const kFailHeldWrites = Symbol("kFailHeldWrites");
 const kError = Symbol("kError");
 const kProxyConfig = Symbol("kProxyConfig");
 const kWaitForProxyTunnel = Symbol("kWaitForProxyTunnel");
+const kCancelPendingRequest = Symbol("kCancelPendingRequest");
 const kPerRequestCheckServerIdentity = Symbol("kPerRequestCheckServerIdentity");
 
 // The `date` header, formatted once per second like Node.js does
@@ -489,6 +490,7 @@ export {
   kProxyConfig,
   kUpgradeStream,
   kWaitForProxyTunnel,
+  kCancelPendingRequest,
   noBodySymbol,
   onDataIncomingMessage,
   parseProxyConfigFromEnv,

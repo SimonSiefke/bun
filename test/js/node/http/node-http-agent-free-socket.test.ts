@@ -296,3 +296,43 @@ if (typeof Bun !== "undefined") {
     });
   });
 }
+
+// Node.js keeps the destroyed request in the queue.
+if (typeof Bun !== "undefined") {
+  describe("a request that is destroyed while it waits for a socket", () => {
+    test("leaves the queue of the agent and emits its events", async () => {
+      const server = http.createServer(() => {});
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const { port } = server.address() as AddressInfo;
+      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+      try {
+        const first = http.get({ port, host: "127.0.0.1", agent });
+        first.on("error", () => {});
+        await once(server, "request");
+        const waiting = http.get({ port, host: "127.0.0.1", agent });
+        const behind = http.get({ port, host: "127.0.0.1", agent });
+        behind.on("error", () => {});
+        assert.strictEqual(Object.values(agent.requests).flat().length, 2);
+        const closed = new Promise(resolve => waiting.once("close", resolve));
+        const failed = once(waiting, "error");
+        waiting.destroy();
+        const queued = Object.values(agent.requests).flat();
+        // Compare by identity: printing the difference of two requests takes a lot of memory.
+        assert.ok(queued.length === 1 && queued[0] === behind);
+        assert.strictEqual((await failed)[0].code, "ECONNRESET");
+        await closed;
+
+        // The request behind it still gets the socket.
+        const next = once(server, "request");
+        first.destroy();
+        await next;
+        assert.deepStrictEqual(Object.keys(agent.requests), []);
+      } finally {
+        agent.destroy();
+        server.closeAllConnections();
+        server.close();
+      }
+    });
+  });
+}
