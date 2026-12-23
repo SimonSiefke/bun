@@ -130,13 +130,15 @@ async function pumpToNode(iterable, writable, finish, { end }) {
   }
 }
 
-async function pumpToWeb(readable, writable, finish, { end }) {
+async function pumpToWeb(readable, writable, finish, { end, fail }) {
   if (isTransformStream(writable)) {
     writable = writable.writable;
   }
   // https://streams.spec.whatwg.org/#example-manual-write-with-backpressure
-  const writer = writable.getWriter();
+  let writer;
   try {
+    // This throws if the stream is locked.
+    writer = writable.getWriter();
     for await (const chunk of readable) {
       await writer.ready;
       writer.write(chunk).catch(() => {});
@@ -150,6 +152,12 @@ async function pumpToWeb(readable, writable, finish, { end }) {
 
     finish();
   } catch (err) {
+    if (writer === undefined) {
+      // Nothing reads from the source, and the stages after this one would wait forever. Wait until
+      // all stages are started, because only then it is known which streams have to be destroyed.
+      process.nextTick(fail, err);
+      return;
+    }
     try {
       await writer.abort(err);
       finish(err);
@@ -204,6 +212,10 @@ function pipelineImpl(streams, callback, opts?) {
 
   function finishOnlyHandleError(err) {
     finishImpl(err, false);
+  }
+
+  function fail(err) {
+    finishImpl(err, true);
   }
 
   function finishImpl(err, final?) {
@@ -368,13 +380,13 @@ function pipelineImpl(streams, callback, opts?) {
     } else if (isWebStream(stream)) {
       if (isReadableNodeStream(ret)) {
         finishCount++;
-        pumpToWeb(makeAsyncIterable(ret), stream, finish, { end });
+        pumpToWeb(makeAsyncIterable(ret), stream, finish, { end, fail });
       } else if (isReadableStream(ret) || isIterable(ret)) {
         finishCount++;
-        pumpToWeb(ret, stream, finish, { end });
+        pumpToWeb(ret, stream, finish, { end, fail });
       } else if (isTransformStream(ret)) {
         finishCount++;
-        pumpToWeb(ret.readable, stream, finish, { end });
+        pumpToWeb(ret.readable, stream, finish, { end, fail });
       } else {
         throw $ERR_INVALID_ARG_TYPE(
           "val",

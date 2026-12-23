@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/internal/streams/pipeline.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 666cd503a1ca0d3ec0e2acfd00c8861aa4d026d815da69e6a265da31e79b1b49.
+// Written against that file with the SHA-256 011eb319996a78ddeab70e87fe905920c2a9b27cf1aceac3ab815d8bd67304ba.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Ported from https://github.com/mafintosh/pump with
@@ -211,14 +211,18 @@ async function pumpToWeb(
   readable: AnyIterable,
   writable: WritableStream | TransformStream,
   finish: $Node.ErrorCallback,
-  { end }: { end: boolean },
+  { end, fail }: { end: boolean; fail: (err: Error) => void },
 ) {
   if (isTransformStream(writable)) {
     writable = writable.writable;
   }
   // https://streams.spec.whatwg.org/#example-manual-write-with-backpressure
-  const writer = writable.getWriter();
+  let writer: WritableStreamDefaultWriter;
+  let hasWriter = false;
   try {
+    // This throws if the stream is locked.
+    writer = writable.getWriter();
+    hasWriter = true;
     for await (const chunk of readable) {
       await writer.ready;
       writer.write(chunk).catch(() => {});
@@ -232,8 +236,14 @@ async function pumpToWeb(
 
     finish();
   } catch (err) {
+    if (!hasWriter) {
+      // Nothing reads from the source, and the stages after this one would wait forever. Wait until
+      // all stages are started, because only then it is known which streams have to be destroyed.
+      process.nextTick(fail, err as Error);
+      return;
+    }
     try {
-      await writer.abort(err);
+      await writer!.abort(err);
       finish(err as Error);
     } catch (err) {
       finish(err as Error);
@@ -298,6 +308,10 @@ function pipelineImpl(streams, callback: PipelineCallback, opts?: PipelineOption
 
   function finishOnlyHandleError(err?: Error | null) {
     finishImpl(err, false);
+  }
+
+  function fail(err: Error) {
+    finishImpl(err, true);
   }
 
   function finishImpl(err?: Error | null, final?: boolean) {
@@ -468,13 +482,13 @@ function pipelineImpl(streams, callback: PipelineCallback, opts?: PipelineOption
     } else if (isWebStream(stream)) {
       if (isReadableNodeStream(ret)) {
         finishCount++;
-        pumpToWeb(makeAsyncIterable(ret), stream as WritableStream | TransformStream, finish, { end });
+        pumpToWeb(makeAsyncIterable(ret), stream as WritableStream | TransformStream, finish, { end, fail });
       } else if (isReadableStream(ret) || isIterable(ret)) {
         finishCount++;
-        pumpToWeb(ret, stream as WritableStream | TransformStream, finish, { end });
+        pumpToWeb(ret, stream as WritableStream | TransformStream, finish, { end, fail });
       } else if (isTransformStream(ret)) {
         finishCount++;
-        pumpToWeb(ret.readable, stream as WritableStream | TransformStream, finish, { end });
+        pumpToWeb(ret.readable, stream as WritableStream | TransformStream, finish, { end, fail });
       } else {
         throw $ERR_INVALID_ARG_TYPE(
           "val",

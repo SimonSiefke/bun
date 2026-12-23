@@ -5,7 +5,7 @@ import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Duplex, duplexPair, finished, PassThrough, Readable, Stream, Transform, Writable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { finished as finishedP } from "node:stream/promises";
+import { finished as finishedP, pipeline as pipelineP } from "node:stream/promises";
 import { join } from "path";
 
 describe("Readable", () => {
@@ -2281,4 +2281,24 @@ it("Readable.fromWeb's native source accepts pull(view) without the flags array"
   } finally {
     delete Object.prototype.setFlowing;
   }
+});
+
+describe("pipeline into a locked web stream", () => {
+  it("fails and destroys the source", async () => {
+    const locked = new WritableStream();
+    locked.getWriter();
+    const source = new Readable({ read() {} });
+    await expect(pipelineP(source, locked)).rejects.toThrow(expect.objectContaining({ name: "TypeError" }));
+    expect(source.destroyed).toBe(true);
+  });
+
+  it("fails and destroys all streams when the locked stream is in the middle", async () => {
+    const locked = new TransformStream();
+    locked.writable.getWriter();
+    const source = new Readable({ read() {} });
+    const sink = new PassThrough();
+    await expect(pipelineP(source, locked, sink)).rejects.toThrow(expect.objectContaining({ name: "TypeError" }));
+    expect(source.destroyed).toBe(true);
+    expect(sink.destroyed).toBe(true);
+  });
 });
