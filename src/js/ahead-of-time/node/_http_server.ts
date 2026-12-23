@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/node/_http_server.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 432b88ecde78cba7c5a0de17e3f806e749b32aea639cda9d0846265b05fcf943.
+// Written against that file with the SHA-256 07adf32f81d42cf7bb0d542919d5c12bcda41930fb2024f2c1907d954953cda6.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Hardcoded module "node:_http_server"
@@ -82,7 +82,7 @@ const shared = require("internal/shared");
 const kServerResponseStatistics = Symbol("ServerResponseStatistics");
 
 const { isPrimary, loadChild } = require("internal/cluster/isPrimary");
-const { addServerAbortSignalOption } = require("internal/net/server_abort_signal");
+const { addServerAbortSignalOption, removeServerAbortSignalListener } = require("internal/net/server_abort_signal");
 const http = require("internal/http");
 const netSymbols = require("internal/net/symbols");
 const kForeignListener: typeof netSymbols.kForeignListener = netSymbols.kForeignListener;
@@ -517,6 +517,7 @@ function announceListening(server: $Node.HttpServer, isWildcard: boolean) {
 }
 
 function publishListenError(server: $Node.HttpServer, error: unknown) {
+  removeServerAbortSignalListener(server);
   if (listenErrorChannel.hasSubscribers) listenErrorChannel.publish({ server, error });
 }
 

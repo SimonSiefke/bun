@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/node/net.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 88feb706acae20efb346e18da1cb93a8e59ccae3dddb701f54aaa6c68e36adbf.
+// Written against that file with the SHA-256 912f7d99b522051961520d88582d9cee0af965a02fa45b659b340af865bfad33.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Hardcoded module "node:net"
@@ -66,7 +66,7 @@ const kSNIError: typeof netSymbols.kSNIError = netSymbols.kSNIError;
 const kStandaloneWrap: typeof netSymbols.kStandaloneWrap = netSymbols.kStandaloneWrap;
 const kUpgradeClientTLS: typeof netSymbols.kUpgradeClientTLS = netSymbols.kUpgradeClientTLS;
 const kVerifyError: typeof netSymbols.kVerifyError = netSymbols.kVerifyError;
-const { addServerAbortSignalOption } = require("internal/net/server_abort_signal");
+const { addServerAbortSignalOption, removeServerAbortSignalListener } = require("internal/net/server_abort_signal");
 const AsyncContextFrame = require("internal/async_context_frame");
 
 type SocketHandle = $Node.SocketHandle<$Node.Socket>;
@@ -4230,6 +4230,7 @@ function listenWithOptions(server: $Node.NetServer, options, backlog, onListen) 
 }
 
 function publishListenError(server: $Node.NetServer, error: unknown) {
+  removeServerAbortSignalListener(server);
   if (listenErrorChannel.hasSubscribers) listenErrorChannel.publish({ server, error });
 }
 
