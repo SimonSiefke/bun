@@ -1,6 +1,7 @@
 import { createTest } from "node-harness";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import readlinePromises from "node:readline/promises";
+import { PassThrough } from "node:stream";
 const { describe, it, expect, createDoneDotAll, createCallCheckCtx, assert } = createTest(import.meta.path);
 
 // ----------------------------------------------------------------------------
@@ -91,5 +92,27 @@ describe("readline/promises.createInterface()", () => {
 
     assert.strictEqual(closed, true);
     assert.strictEqual((rl as any).closed, true);
+  });
+});
+
+describe("question() of readline/promises with a signal", () => {
+  it("removes the abort listener when it is cancelled with Ctrl+C or asked after close()", async () => {
+    const { signal } = new AbortController();
+    const input = new PassThrough();
+    const rl = readlinePromises.createInterface({
+      input,
+      output: new PassThrough(),
+      terminal: true,
+    });
+    const question = rl.question("name?", { signal });
+    expect(getEventListeners(signal, "abort")).toHaveLength(1);
+    input.write("\x03");
+    await expect(question).rejects.toThrow(expect.objectContaining({ name: "AbortError" }));
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+
+    await expect(rl.question("name?", { signal })).rejects.toThrow(
+      expect.objectContaining({ code: "ERR_USE_AFTER_CLOSE" }),
+    );
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
   });
 });

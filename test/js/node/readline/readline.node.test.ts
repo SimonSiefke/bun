@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createTest } from "node-harness";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import readline from "node:readline";
 import { PassThrough, Readable, Writable } from "node:stream";
 const { beforeEach, describe, it, createDoneDotAll, createCallCheckCtx, assert } = createTest(import.meta.path);
@@ -2117,5 +2117,46 @@ describe("readline.createInterface()", () => {
 
     assert.strictEqual(closed, true);
     assert.strictEqual(rl.closed, true);
+  });
+});
+
+describe("question() with a signal", () => {
+  const listenersOf = signal => getEventListeners(signal, "abort").length;
+
+  it("removes the abort listener when the interface is closed", async () => {
+    const { signal } = new AbortController();
+    const rl = readline.createInterface({ input: new PassThrough() });
+    rl.question("name?", { signal }, () => {});
+    assert.strictEqual(listenersOf(signal), 1);
+    rl.close();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(listenersOf(signal), 0);
+  });
+
+  it("adds no abort listener when the interface is already closed", () => {
+    const { signal } = new AbortController();
+    const rl = readline.createInterface({ input: new PassThrough() });
+    rl.close();
+    assert.throws(() => rl.question("name?", { signal }, () => {}), { code: "ERR_USE_AFTER_CLOSE" });
+    assert.strictEqual(listenersOf(signal), 0);
+  });
+
+  it("removes the abort listener of a question that is ignored", () => {
+    const { signal } = new AbortController();
+    const rl = readline.createInterface({ input: new PassThrough() });
+    rl.question("name?", () => {});
+    rl.question("age?", { signal }, () => {});
+    assert.strictEqual(listenersOf(signal), 0);
+    rl.close();
+  });
+
+  it("still answers a question with a line that was read before the close", async () => {
+    const { signal } = new AbortController();
+    const input = new PassThrough();
+    const rl = readline.createInterface({ input });
+    const answered = new Promise(resolve => rl.question("name?", { signal }, resolve));
+    input.end("Ada\n");
+    assert.strictEqual(await answered, "Ada");
+    assert.strictEqual(listenersOf(signal), 0);
   });
 });

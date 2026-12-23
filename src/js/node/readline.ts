@@ -186,19 +186,38 @@ Interface.prototype.question = function question(
       return;
     }
 
+    if (this.closed) {
+      throw $ERR_USE_AFTER_CLOSE("readline");
+    }
+
     const onAbort = () => {
+      this.removeListener("close", onClose);
       (this[kQuestionCancel] as () => void)();
     };
     addAbortListener ??= require("internal/abort_listener").addAbortListener;
     const disposable = addAbortListener(options.signal, onAbort);
+    const cleanup = () => {
+      this.removeListener("close", onClose);
+      (disposable[SymbolDispose] as () => void)();
+    };
+    // Lines that were already read can still arrive after 'close', and an abort
+    // that closes the interface must cancel the question as well.
+    const onClose = () => process.nextTick(cleanup);
+    this.once("close", onClose);
     const originalCb = cb!;
     cb =
       typeof cb === "function"
         ? answer => {
-            (disposable[SymbolDispose] as () => void)();
+            cleanup();
             return originalCb(answer);
           }
-        : disposable[SymbolDispose];
+        : cleanup;
+    (this[kQuestion] as (query: string, cb: QuestionCallback) => void)(query, cb);
+    if (this[kQuestionCallback] !== cb) {
+      // The question was ignored because another one is pending.
+      cleanup();
+    }
+    return;
   }
 
   if (typeof cb === "function") {
@@ -222,6 +241,9 @@ Interface.prototype.question[kCustomPromisifiedSymbol] = function question(
     let cb: QuestionCallback = resolve;
 
     if (options!.signal) {
+      if (this.closed) {
+        throw $ERR_USE_AFTER_CLOSE("readline");
+      }
       const onAbort = () => {
         reject(new AbortError(undefined, { cause: options!.signal!.reason }));
       };
