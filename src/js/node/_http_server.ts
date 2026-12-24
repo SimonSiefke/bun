@@ -42,7 +42,7 @@ const {
 const kServerResponseStatistics = Symbol("ServerResponseStatistics");
 
 const { isPrimary } = require("internal/cluster/isPrimary");
-const { addServerAbortSignalOption } = require("internal/net/server_abort_signal");
+const { addServerAbortSignalOption, removeServerAbortSignalListener } = require("internal/net/server_abort_signal");
 const {
   kSharesWrites,
   kForeignListener,
@@ -346,6 +346,7 @@ function announceListening(server, isWildcard) {
 }
 
 function publishListenError(server, error) {
+  removeServerAbortSignalListener(server);
   if (listenErrorChannel.hasSubscribers) listenErrorChannel.publish({ server, error });
 }
 

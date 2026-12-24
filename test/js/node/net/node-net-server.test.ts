@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, realpathSync } from "fs";
 import { bunEnv, bunExe, compileFixture, isASAN, isDebug, isLinux, isWindows, tempDir } from "harness";
 import { AddressInfo, BlockList, connect, createServer, Server, Socket } from "net";
 import { createTest } from "node-harness";
-import { once } from "node:events";
+import { getEventListeners, once } from "node:events";
 import http from "node:http";
 import { getSystemErrorName } from "node:util";
 import { tmpdir } from "os";
@@ -1379,5 +1379,41 @@ describe("net.Server.listen() with no host", () => {
       stderr: "",
       exitCode: 0,
     });
+  });
+});
+
+describe("listen({ signal }) that fails", () => {
+  it.each([
+    ["net.Server", () => createServer()],
+    ["http.Server", () => http.createServer()],
+  ])("removes the abort listener of a %s", async (_, create) => {
+    const blocker = createServer().listen(0, "127.0.0.1");
+    await once(blocker, "listening");
+    const { port } = blocker.address() as AddressInfo;
+    const { signal } = new AbortController();
+    const server = create();
+    try {
+      for (let i = 0; i < 3; i++) {
+        const failed = once(server, "error");
+        server.listen({ port, host: "127.0.0.1", signal });
+        expect((await failed)[0].code).toBe("EADDRINUSE");
+        expect(getEventListeners(signal, "abort")).toHaveLength(0);
+        expect(server.listenerCount("close")).toBe(0);
+      }
+    } finally {
+      blocker.close();
+    }
+  });
+
+  it("keeps the abort listener of a server that listens when listen() is called again", async () => {
+    const controller = new AbortController();
+    const server = createServer().listen({ port: 0, host: "127.0.0.1", signal: controller.signal });
+    await once(server, "listening");
+    expect(() => server.listen({ port: 0, signal: controller.signal })).toThrow(
+      expect.objectContaining({ code: "ERR_SERVER_ALREADY_LISTEN" }),
+    );
+    const closed = once(server, "close");
+    controller.abort();
+    await closed;
   });
 });

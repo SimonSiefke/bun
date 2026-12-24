@@ -64,7 +64,7 @@ const {
   readInProgress,
   kVerifyError,
 } = require("internal/net/symbols");
-const { addServerAbortSignalOption } = require("internal/net/server_abort_signal");
+const { addServerAbortSignalOption, removeServerAbortSignalListener } = require("internal/net/server_abort_signal");
 const AsyncContextFrame = require("internal/async_context_frame");
 
 type SocketHandle = Socket<SocketInstance> & {
@@ -3761,6 +3761,7 @@ function listenWithOptions(server, options, backlog, onListen) {
 }
 
 function publishListenError(server, error) {
+  removeServerAbortSignalListener(server);
   if (listenErrorChannel.hasSubscribers) listenErrorChannel.publish({ server, error });
 }
 
