@@ -1609,11 +1609,17 @@ class Interface extends (InterfaceConstructor as unknown as new (
   [SymbolAsyncIterator]() {
     if (this[kLineObjectStream] === undefined) {
       kFirstEventParam ??= Symbol.for("nodejs.kFirstEventParam");
-      this[kLineObjectStream] = EventEmitter.on(this, "line", {
+      const iterator = EventEmitter.on(this, "line", {
         close: ["close"],
         highWaterMark: 1024,
         [kFirstEventParam]: true,
       });
+      const iteratorReturn = iterator.return!;
+      iterator.return = () => {
+        this.close();
+        return iteratorReturn.$call(iterator);
+      };
+      this[kLineObjectStream] = iterator;
     }
     return this[kLineObjectStream];
   }

@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createTest } from "node-harness";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import readline from "node:readline";
 import { PassThrough, Readable, Writable } from "node:stream";
 const { beforeEach, describe, it, createDoneDotAll, createCallCheckCtx, assert } = createTest(import.meta.path);
@@ -2117,5 +2117,23 @@ describe("readline.createInterface()", () => {
 
     assert.strictEqual(closed, true);
     assert.strictEqual(rl.closed, true);
+  });
+});
+
+describe("async iterator of an interface", () => {
+  it("closes the interface and removes its listeners when the loop is left early", async () => {
+    const input = new PassThrough();
+    const { signal } = new AbortController();
+    const events = () => input.eventNames().map(name => [name, input.listenerCount(name)]);
+    const before = events();
+    const rl = readline.createInterface({ input, signal });
+    const loop = (async () => {
+      for await (const line of rl) return line;
+    })();
+    input.write("first\nsecond\n");
+    assert.strictEqual(await loop, "first");
+    assert.strictEqual(rl.closed, true);
+    assert.deepStrictEqual(events(), before);
+    assert.strictEqual(getEventListeners(signal, "abort").length, 0);
   });
 });
