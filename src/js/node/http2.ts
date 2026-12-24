@@ -3229,13 +3229,16 @@ function doSendFileFD(options, fd, headers, err, stat) {
   // response operation. If statCheck explicitly returns false, the
   // response is canceled. The user code may also send a separate type
   // of response so check again for the HEADERS_SENT flag
-  if (
-    (typeof options.statCheck === "function" && options.statCheck.$call(this, stat, headers, options) === false) ||
-    this.headersSent
-  ) {
-    if (this[kOwnsFd] === true) tryClose(fd);
-    return;
+  let shouldSend = false;
+  try {
+    shouldSend =
+      (typeof options.statCheck !== "function" || options.statCheck.$call(this, stat, headers, options) !== false) &&
+      !this.headersSent;
+  } finally {
+    // Also close the file if statCheck() throws.
+    if (!shouldSend && this[kOwnsFd] === true) tryClose(fd);
   }
+  if (!shouldSend) return;
 
   if (stat.isFile()) {
     statOptions.length =
