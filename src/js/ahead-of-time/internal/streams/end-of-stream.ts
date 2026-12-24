@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/internal/streams/end-of-stream.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 20b231d3ac06f49b0bc42d984313e9160654655c50e9808bf8a5f60a08ae1e82.
+// Written against that file with the SHA-256 89e7ac61692b5fc93dd521069919d0c20e666f80e7d1318150418865ebf2f77e.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Ported from https://github.com/mafintosh/end-of-stream with
@@ -453,6 +453,11 @@ function eos(stream: $Node.AnyStream | ReadableStream | WritableStream, options,
       disposable[SymbolDispose]();
       originalCallback.$apply(stream, args);
     });
+    const removeStreamListeners = cleanup;
+    cleanup = () => {
+      disposable[SymbolDispose]();
+      removeStreamListeners();
+    };
   }
 
   return cleanup;

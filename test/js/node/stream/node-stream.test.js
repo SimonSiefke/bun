@@ -1,6 +1,7 @@
 import { exposedInternals } from "bun:internal-for-testing";
 import { describe, expect, it, jest } from "bun:test";
 import { bunEnv, bunExe, bunRun, isGlibcVersionAtLeast, isMacOS, tempDir, tmpdirSync } from "harness";
+import { getEventListeners, once } from "node:events";
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Duplex, duplexPair, finished, PassThrough, Readable, Stream, Transform, Writable } from "node:stream";
@@ -2281,4 +2282,31 @@ it("Readable.fromWeb's native source accepts pull(view) without the flags array"
   } finally {
     delete Object.prototype.setFlowing;
   }
+});
+
+describe("finished() cleanup with a signal", () => {
+  it.each([
+    ["a readable", () => new Readable({ read() {} })],
+    ["a writable", () => new Writable({ write() {} })],
+    ["a duplex", () => new PassThrough()],
+  ])("removes the abort listener of %s", (_, createStream) => {
+    const { signal } = new AbortController();
+    const stream = createStream();
+    const cleanup = finished(stream, { signal }, () => {});
+    expect(getEventListeners(signal, "abort")).toHaveLength(1);
+    cleanup();
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    stream.destroy();
+  });
+
+  it("doesn't call the callback when the signal is aborted afterwards", async () => {
+    const controller = new AbortController();
+    const stream = new PassThrough();
+    const callback = jest.fn();
+    finished(stream, { signal: controller.signal }, callback)();
+    controller.abort();
+    stream.destroy();
+    await once(stream, "close");
+    expect(callback).not.toHaveBeenCalled();
+  });
 });
