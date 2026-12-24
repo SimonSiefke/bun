@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/internal/http.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 c4f873b1a7f9049bdd75c6dce36d6d8d2afa9c7e4d469da4535e4580135809ff.
+// Written against that file with the SHA-256 8921160138ddec07344a34af8255718d62dab9aec090b1bf1d9f34b9444d2b7b.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 const { isIPv4 } = require("internal/net/isIP");
@@ -376,6 +376,7 @@ const kIncomingMessage = Symbol("IncomingMessage");
 const kSkipPendingData = Symbol("SkipPendingData");
 const kProxyConfig = Symbol("kProxyConfig");
 const kWaitForProxyTunnel = Symbol("kWaitForProxyTunnel");
+const kCancelPendingRequest = Symbol("kCancelPendingRequest");
 const kPerRequestCheckServerIdentity = Symbol("kPerRequestCheckServerIdentity");
 
 // What the modules of `node:http` share, and the members of their classes whose keys are the symbols above.
@@ -738,6 +739,7 @@ export {
   kUniqueHeaders,
   kUpgradeStream,
   kWaitForProxyTunnel,
+  kCancelPendingRequest,
   loadAllOfNodeHttp,
   noBodySymbol,
   nop,

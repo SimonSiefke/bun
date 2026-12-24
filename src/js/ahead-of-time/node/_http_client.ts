@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/node/_http_client.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 e8e5781f2703c8509bbb7d1d4964fa1c6624fc9915e678dd0ad837b861885ff9.
+// Written against that file with the SHA-256 8b44cbb21d61b78c1e7a4c6c3a6190ff86534b499506dec5efbd8e462b1b766d.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // Hardcoded module "node:_http_client"
@@ -37,6 +37,7 @@ const kOutHeaders: typeof http.kOutHeaders = http.kOutHeaders;
 const kNeedDrain: typeof http.kNeedDrain = http.kNeedDrain;
 const kProxyConfig: typeof http.kProxyConfig = http.kProxyConfig;
 const kPerRequestCheckServerIdentity: typeof http.kPerRequestCheckServerIdentity = http.kPerRequestCheckServerIdentity;
+const kCancelPendingRequest: typeof http.kCancelPendingRequest = http.kCancelPendingRequest;
 const kError: typeof http.kError = http.kError;
 const { validateInteger, validateBoolean, validateString, validateOneOf } = require("internal/validators");
 const { getTimerDuration } = require("internal/timers");
@@ -677,7 +678,12 @@ ClientRequest.prototype.destroy = function destroy(this: $Node.ClientRequest, er
   }
 
   this[kError] = err;
-  this.socket?.destroy(err);
+  if (this.socket) {
+    this.socket.destroy(err);
+  } else {
+    // Don't wait for a socket only to report that the request is closed.
+    this[kCancelPendingRequest]?.(this);
+  }
 
   return this;
 };

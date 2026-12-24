@@ -1,5 +1,5 @@
 // What the compiler reads in place of src/js/node/_http_agent.ts, which `bun run` evaluates. The two do the same.
-// Written against that file with the SHA-256 27ba3e10b153bf5e63b90a610587e9ac7540813b2a96f0491ae2edebbe522302.
+// Written against that file with the SHA-256 bae4ddc1821fd5202cf4d671ce8ac170dc50cf197a7e01082bc16e8fd077d041.
 // When that file changes, bring the change here and write the new hash: test/internal/second-texts-of-modules.test.ts.
 
 // This is a port of Node.js's lib/_http_agent.js
@@ -11,6 +11,7 @@ const { parseProxyConfigFromEnv, checkShouldUseProxy } = http;
 const kProxyConfig: typeof http.kProxyConfig = http.kProxyConfig;
 const kWaitForProxyTunnel: typeof http.kWaitForProxyTunnel = http.kWaitForProxyTunnel;
 const kPerRequestCheckServerIdentity: typeof http.kPerRequestCheckServerIdentity = http.kPerRequestCheckServerIdentity;
+const kCancelPendingRequest: typeof http.kCancelPendingRequest = http.kCancelPendingRequest;
 const shared = require("internal/shared");
 const { kEmptyObject, once, builtinChannel } = shared;
 const { validateNumber, validateOneOf, validateString } = require("internal/validators");
@@ -22,6 +23,8 @@ const handleHasPendingRead: (handle: unknown) => boolean = $bindgen("socket_body
 const kOnKeylog = Symbol("onkeylog");
 const kRequestOptions = Symbol("requestOptions");
 const kRequestAsyncResource = Symbol("requestAsyncResource");
+// { agent, name } of the queue that a request waits in.
+const kQueue = Symbol("queue");
 // The frame of the Bun.ModuleGraph an Agent was made in, if any. Its sockets are opened in that
 // graph's context (or the host's), not in that of whichever request needed one: a disposed graph's
 // sockets close without a word, and an agent of the host's that a graph had used would wait on
@@ -107,6 +110,8 @@ declare global {
 
     interface ClientRequest {
       [kRequestOptions]?: ClientRequestOptions;
+      [kQueue]?: { agent: Agent; name: string };
+      [kCancelPendingRequest]?: (req: ClientRequest) => void;
       [kRequestAsyncResource]?: InstanceType<typeof import("./async_hooks").default.AsyncResource> | null;
     }
 
@@ -196,6 +201,7 @@ function Agent(this: $Node.Agent, options?: $Node.AgentOptions): void {
         return;
       }
       const req = requests.shift()!;
+      req[kQueue] = undefined;
       const reqAsyncRes = req[kRequestAsyncResource];
       if (reqAsyncRes) {
         // Run request within the original async context.
@@ -414,11 +420,41 @@ Agent.prototype.addRequest = function addRequest(
     req[kRequestAsyncResource] = new (require("node:async_hooks").AsyncResource)("QueuedRequest");
 
     this.requests[name].push(req);
+    req[kQueue] = { agent: this, name };
+    req[kCancelPendingRequest] = cancelPendingRequest;
 
     // It can take no pooled socket, and only maxTotalSockets blocks it: an idle socket gives up its slot.
     if (options[kPerRequestCheckServerIdentity]) destroyOneFreeSocket(this);
   }
 };
+
+// Returns false if the request is not waiting for a socket (anymore).
+function removeQueuedRequest(req: $Node.ClientRequest) {
+  const queue = req[kQueue];
+  if (queue === undefined) return false;
+  req[kQueue] = undefined;
+  const { agent, name } = queue;
+  const requests = agent.requests[name];
+  const index = requests ? requests.indexOf(req) : -1;
+  if (index === -1) return false;
+  requests!.splice(index, 1);
+  if (requests!.length === 0) delete agent.requests[name];
+  return true;
+}
+
+// Finishes a request that was destroyed while it was waiting for a socket.
+function cancelPendingRequest(req: $Node.ClientRequest) {
+  if (!removeQueuedRequest(req)) return;
+  req[kRequestOptions] = undefined;
+  const reqAsyncRes = req[kRequestAsyncResource];
+  req[kRequestAsyncResource] = null;
+  if (reqAsyncRes) {
+    // Emit the events within the original async context.
+    reqAsyncRes.runInAsyncScope(req.onSocket, req);
+  } else {
+    req.onSocket(undefined);
+  }
+}
 
 // Node leaves the entry that addRequest() made when no socket ever joins it.
 function dropEmptySocketsEntry(agent: $Node.Agent, name: string) {
@@ -594,19 +630,24 @@ Agent.prototype.removeSocket = function removeSocket(
     }
   }
 
+  createSocketForQueue(this, name, options);
+};
+
+// Creates a socket for the next request that is waiting for one.
+function createSocketForQueue(agent: $Node.Agent, name: string, options: $Node.ClientRequestOptions | undefined) {
   let req: $Node.ClientRequest | undefined;
   let queueName = name;
-  const requests = this.requests;
+  const requests = agent.requests;
   if (requests[name]?.length) {
-    $debug("removeSocket, have a request, make a socket");
+    $debug("have a request, make a socket");
     req = requests[name][0];
   } else {
     const keys = Object.keys(requests);
     for (let i = 0; i < keys.length; i++) {
       const prop = keys[i];
-      if (this.sockets[prop]?.length) break;
-      $debug("removeSocket, have a request with different origin, make a socket");
-      req = this.requests[prop][0];
+      if (agent.sockets[prop]?.length) break;
+      $debug("have a request with different origin, make a socket");
+      req = requests[prop][0];
       options = req[kRequestOptions];
       queueName = prop;
       break;
@@ -614,21 +655,23 @@ Agent.prototype.removeSocket = function removeSocket(
   }
 
   if (req && options) {
+    const pending = req;
+    const optionsOfSocket = options;
     req[kRequestOptions] = undefined;
     let created = false;
     const onCreated: SocketCreatedCallback = (err, socket) => {
       created = true;
-      onSocketCreatedForPending.$call(this, req, queueName, err, socket);
+      onSocketCreatedForPending(agent, pending, queueName, optionsOfSocket, err, socket);
     };
     try {
-      this.createSocket(req, options, onCreated);
+      agent.createSocket(req, options, onCreated);
     } catch (err) {
       // Nobody called this function for the request, so the request has to get the error.
       if (created) throw err;
       onCreated(err as Error, null);
     }
   }
-};
+}
 
 function onSocketCreated(
   this: $Node.Agent,
@@ -648,23 +691,24 @@ function onSocketCreated(
 }
 
 function onSocketCreatedForPending(
-  this: $Node.Agent,
+  agent: $Node.Agent,
   req: $Node.ClientRequest,
   queueName: string,
+  options: $Node.ClientRequestOptions,
   err: Error | null,
   socket?: $Node.HttpClientSocket | null,
 ) {
   if (err) {
     // No socket of this name may ever free and take the failed request out: left at the head it blocks removeSocket().
-    const queue = this.requests[queueName];
-    const index = queue ? queue.indexOf(req) : -1;
-    if (index !== -1) {
-      queue.splice(index, 1);
-      if (queue.length === 0) delete this.requests[queueName];
+    // A request that was destroyed in the meantime is not in the queue anymore.
+    const wasWaiting = removeQueuedRequest(req);
+    dropEmptySocketsEntry(agent, queueName);
+    if (wasWaiting) {
+      handleSocketAfterProxy(err, req);
+      req.onSocket(null, err);
     }
-    dropEmptySocketsEntry(this, queueName);
-    handleSocketAfterProxy(err, req);
-    req.onSocket(null, err);
+    // The requests behind it still need a socket.
+    process.nextTick(createSocketForQueue, agent, queueName, options);
     return;
   }
 
