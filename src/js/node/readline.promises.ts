@@ -24,11 +24,16 @@ class Interface extends _Interface {
   question(query: string, options: { signal?: AbortSignal } = kEmptyObject) {
     return new Promise<string>((resolve, reject) => {
       let cb: (answer: string) => void = resolve;
+      let questionReject: (reason: unknown) => void = reject;
 
       if (options?.signal) {
         validateAbortSignal(options.signal, "options.signal");
         if (options.signal.aborted) {
           return reject(new AbortError(undefined, { cause: options.signal.reason }));
+        }
+
+        if (this.closed) {
+          throw $ERR_USE_AFTER_CLOSE("readline");
         }
 
         const onAbort = () => {
@@ -42,9 +47,13 @@ class Interface extends _Interface {
           (disposable[SymbolDispose] as () => void)();
           resolve(answer);
         };
+        questionReject = reason => {
+          (disposable[SymbolDispose] as () => void)();
+          reject(reason);
+        };
       }
 
-      this[kQuestionReject] = reject;
+      this[kQuestionReject] = questionReject;
 
       (this[kQuestion] as (query: string, cb: (answer: string) => void) => void)(query, cb);
     });
