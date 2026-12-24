@@ -1,6 +1,8 @@
 import { exposedInternals } from "bun:internal-for-testing";
 import { describe, expect, it, jest } from "bun:test";
 import { bunEnv, bunExe, bunRun, isGlibcVersionAtLeast, isMacOS, tempDir, tmpdirSync } from "harness";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { getEventListeners } from "node:events";
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Duplex, duplexPair, finished, PassThrough, Readable, Stream, Transform, Writable } from "node:stream";
@@ -2281,4 +2283,53 @@ it("Readable.fromWeb's native source accepts pull(view) without the flags array"
   } finally {
     delete Object.prototype.setFlowing;
   }
+});
+
+describe("finished() cleanup of a web stream", () => {
+  it("removes the abort listener and doesn't call the callback anymore", async () => {
+    const controller = new AbortController();
+    let streamController;
+    const stream = new ReadableStream({
+      start(it) {
+        streamController = it;
+      },
+    });
+    const callback = jest.fn();
+    const cleanup = finished(stream, { signal: controller.signal }, callback);
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(1);
+    cleanup();
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+
+    controller.abort();
+    const { promise, resolve } = Promise.withResolvers();
+    finished(stream, resolve);
+    streamController.close();
+    await promise;
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it("calls every other callback in its own async context", async () => {
+    const storage = new AsyncLocalStorage();
+    let streamController;
+    const stream = new ReadableStream({
+      start(it) {
+        streamController = it;
+      },
+    });
+    const { promise, resolve } = Promise.withResolvers();
+    const contexts = [];
+    const add = () => contexts.push(storage.getStore());
+    storage.run("first", () => finished(stream, add));
+    finished(stream, add);
+    storage.run("removed", () => finished(stream, add))();
+    storage.run("last", () =>
+      finished(stream, () => {
+        add();
+        resolve();
+      }),
+    );
+    streamController.close();
+    await promise;
+    expect(contexts).toEqual(["first", undefined, "last"]);
+  });
 });

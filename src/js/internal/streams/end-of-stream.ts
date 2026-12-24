@@ -324,36 +324,69 @@ function eosWeb(stream, options, callback) {
     callback = once(callback);
   }
 
-  let isAborted = false;
-  let abort = nop;
-  const signal = options.signal;
-  if (signal) {
-    abort = () => {
-      isAborted = true;
-      callback.$call(stream, $makeAbortError(undefined, { cause: signal.reason }));
-    };
-    if (signal.aborted) {
-      process.nextTick(abort);
-    } else {
-      addAbortListener ??= require("internal/abort_listener").addAbortListener;
-      const disposable = addAbortListener(signal, abort);
-      const originalCallback = callback;
-      callback = once((...args) => {
-        disposable[SymbolDispose]();
-        originalCallback.$apply(stream, args);
-      });
-    }
-  }
-  const resolverFn = (...args) => {
-    if (!isAborted) {
-      process.nextTick(() => callback.$apply(stream, args));
-    }
-  };
   // Bun's web streams carry the closed promise natively rather than on Node's symbol, which a
   // userland or polyfilled stream may still define.
   const closedPromise = stream[kIsClosedPromise]?.promise ?? $webStreamClosedPromise(stream);
-  PromisePrototypeThen.$call(closedPromise, resolverFn, resolverFn);
-  return nop;
+  const onclosed = (...args) => {
+    process.nextTick(() => callback.$apply(stream, args));
+  };
+
+  let disposable;
+  const cleanup = () => {
+    callback = nop;
+    disposable?.[SymbolDispose]();
+    closedListeners?.get(closedPromise)?.delete(onclosed);
+  };
+
+  const signal = options.signal;
+  if (signal) {
+    const abort = () => {
+      // Keep it because cleanup removes it.
+      const endCallback = callback;
+      cleanup();
+      endCallback.$call(stream, $makeAbortError(undefined, { cause: signal.reason }));
+    };
+    if (signal.aborted) {
+      process.nextTick(abort);
+      return cleanup;
+    }
+    addAbortListener ??= require("internal/abort_listener").addAbortListener;
+    disposable = addAbortListener(signal, abort);
+    const originalCallback = callback;
+    callback = once((...args) => {
+      disposable[SymbolDispose]();
+      originalCallback.$apply(stream, args);
+    });
+  }
+
+  addClosedListener(closedPromise, onclosed);
+  return cleanup;
+}
+
+// Reactions can't be removed from a promise. So only one is added to the closed promise of a web
+// stream, and it calls the listeners that have not been removed in the meantime.
+let closedListeners: WeakMap<Promise<void>, Set<(...args: unknown[]) => void>> | undefined;
+
+function addClosedListener(closedPromise, listener) {
+  closedListeners ??= new WeakMap();
+  let listeners = closedListeners.get(closedPromise);
+  if (listeners === undefined) {
+    const added = (listeners = new Set());
+    closedListeners.set(closedPromise, added);
+    const notify = (...args) => {
+      closedListeners!.delete(closedPromise);
+      for (const listener of added) listener(...args);
+    };
+    // A listener that has an async context is bound to it. Don't run the others in the context of the first one.
+    const frame = $getInternalField($asyncContext, 0);
+    $putInternalField($asyncContext, 0, undefined);
+    try {
+      PromisePrototypeThen.$call(closedPromise, notify, notify);
+    } finally {
+      $putInternalField($asyncContext, 0, frame);
+    }
+  }
+  listeners.add(listener);
 }
 
 function finished(stream, opts?) {
